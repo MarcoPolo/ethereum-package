@@ -1,1 +1,7 @@
 name: "github.com/ethpandaops/ethereum-package"
+# replace:
+#     github.com/kurtosis-tech/redis-package: ../redis-package
+#     github.com/kurtosis-tech/postgres-package: ../postgres-package
+#     github.com/kurtosis-tech/mongodb-package: ../mongodb-package
+#     github.com/kurtosis-tech/prometheus-package: ../prometheus-package
+#     github.com/bharath-123/db-adminer-package: ../db-adminer-package
