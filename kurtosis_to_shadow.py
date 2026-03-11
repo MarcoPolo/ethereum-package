@@ -848,17 +848,17 @@ def phase4_translate(services, enodes, peer_ids, shadow_ips):
             )
 
             if cl == "prysm":
-                # Replace --bootstrap-node flags with --peer flags (QUIC only)
+                # Replace --bootstrap-node flags with --peer flags (TCP)
                 cmd_str = re.sub(r"\s*--bootstrap-node=[^\s]*", "", cmd_str)
-                # Add --peer flags for all OTHER beacon nodes using QUIC
+                # Add --peer flags for all OTHER beacon nodes using TCP
                 for other_name, other_peer_id in peer_ids.items():
                     if other_name == svc_name:
                         continue
                     other_slot = _service_slot(other_name)
                     other_ip = shadow_ips[other_slot]
                     other_cl = _cl_type(other_name)
-                    quic_port = 13000 if other_cl == "prysm" else 9001
-                    cmd_str += f" --peer=/ip4/{other_ip}/udp/{quic_port}/quic-v1/p2p/{other_peer_id}"
+                    tcp_port = 13000 if other_cl == "prysm" else 9000
+                    cmd_str += f" --peer=/ip4/{other_ip}/tcp/{tcp_port}/p2p/{other_peer_id}"
                 # Subscribe to all attestation subnets
                 if "--subscribe-all-subnets" not in cmd_str:
                     cmd_str += " --subscribe-all-subnets"
@@ -866,9 +866,9 @@ def phase4_translate(services, enodes, peer_ids, shadow_ips):
                 cmd_str += " --p2p-colocation-whitelist=11.0.0.0/8"
 
             elif cl == "lighthouse":
-                # Replace --boot-nodes with --libp2p-addresses for static peers (QUIC only)
+                # Replace --boot-nodes with --libp2p-addresses for static peers (TCP)
                 cmd_str = re.sub(r"\s*--boot-nodes=[^\s]*", "", cmd_str)
-                # Add --libp2p-addresses for all OTHER beacon nodes using QUIC
+                # Add --libp2p-addresses for all OTHER beacon nodes using TCP
                 libp2p_addrs = []
                 trusted_peers = []
                 for other_name, other_peer_id in peer_ids.items():
@@ -877,8 +877,8 @@ def phase4_translate(services, enodes, peer_ids, shadow_ips):
                     other_slot = _service_slot(other_name)
                     other_ip = shadow_ips[other_slot]
                     other_cl = _cl_type(other_name)
-                    quic_port = 13000 if other_cl == "prysm" else 9001
-                    libp2p_addrs.append(f"/ip4/{other_ip}/udp/{quic_port}/quic-v1/p2p/{other_peer_id}")
+                    tcp_port = 13000 if other_cl == "prysm" else 9000
+                    libp2p_addrs.append(f"/ip4/{other_ip}/tcp/{tcp_port}/p2p/{other_peer_id}")
                     trusted_peers.append(other_peer_id)
                 if libp2p_addrs:
                     cmd_str += f" --libp2p-addresses={','.join(libp2p_addrs)}"
@@ -890,6 +890,9 @@ def phase4_translate(services, enodes, peer_ids, shadow_ips):
                 # Disable discovery (static peering only)
                 if "--disable-discovery" not in cmd_str:
                     cmd_str += " --disable-discovery"
+                # Disable QUIC — Shadow doesn't support it
+                if "--disable-quic" not in cmd_str:
+                    cmd_str += " --disable-quic"
 
         elif svc_name.startswith("vc-"):
             vc = _vc_type(svc_name)
@@ -1072,24 +1075,35 @@ def phase5_generate_shadow_yaml(translated, services):
         snapshot_time = stop_time_s - SNAPSHOT_LEAD_TIME
         dora_url = f"http://{dora_ip}:8080"
 
-        # Create snapshot script — uses wget --mirror to grab the full site
-        # including static assets (JS, CSS, webfonts)
+        # Create snapshot script — curl HTML pages, then extract and fetch
+        # referenced static assets (JS, CSS, webfonts) from the HTML
         snapshot_script = os.path.join(WORKDIR, "snapshot-dora.sh")
         with open(snapshot_script, "w") as f:
             f.write(f"""#!/bin/bash
 sleep {snapshot_time}
 echo "Starting dora snapshot at simtime {snapshot_time}s" >&2
-wget --mirror --page-requisites --convert-links --adjust-extension \
-    --no-host-directories --directory-prefix="{snapshot_dir}" \
-    --reject="*.woff2" \
-    --timeout=10 --tries=2 \
-    "{dora_url}/" \
-    "{dora_url}/validators" \
-    "{dora_url}/slots" \
-    "{dora_url}/epochs" \
-    2>&1 | tail -5 >&2
-echo "Snapshot complete, files:" >&2
-find "{snapshot_dir}" -type f | head -50 >&2
+for page in "" "validators" "slots" "epochs"; do
+    outfile="{snapshot_dir}/${{page:-index}}.html"
+    curl -s -o "$outfile" "{dora_url}/$page" 2>/dev/null
+    if [ -s "$outfile" ]; then
+        echo "Saved $outfile ($(wc -c < "$outfile") bytes)" >&2
+    else
+        echo "Failed to fetch {dora_url}/$page" >&2
+    fi
+done
+# Extract asset URLs from HTML (absolute paths like /js/foo.js, /css/bar.css)
+grep -ohE '(src|href)="/(js|css|webfonts)/[^"]*"' "{snapshot_dir}"/*.html | \
+    sed 's/.*="\\///;s/"$//' | sort -u | \
+    while read asset; do
+        dir=$(dirname "$asset")
+        mkdir -p "{snapshot_dir}/$dir"
+        curl -s -o "{snapshot_dir}/$asset" "{dora_url}/$asset" 2>/dev/null
+        if [ -s "{snapshot_dir}/$asset" ]; then
+            echo "  Asset: $asset ($(wc -c < "{snapshot_dir}/$asset") bytes)" >&2
+        fi
+    done
+echo "Snapshot complete:" >&2
+find "{snapshot_dir}" -type f 2>/dev/null | wc -l >&2
 du -sh "{snapshot_dir}" >&2
 sleep 30
 """)
